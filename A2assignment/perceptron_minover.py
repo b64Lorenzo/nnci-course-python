@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from math import acos, isfinite, pi, sqrt
 from random import Random
 
@@ -40,43 +41,165 @@ def _validate_vector(vector, dimensions):
         raise ValueError("Weight and teacher vectors must be finite and have equal dimensions")
 
 
+@dataclass
+class MinoverRun:
+    weights: list[float]
+    embedding_strengths: list[int]
+    steps: int
+    converged: bool
+    history: list[dict]
+
+
 def train_minover(examples, steps):
-    if steps < 1:
+    return train_minover_run(examples, steps).weights
+
+
+def train_minover_run(examples, steps, *, vectorized=False):
+    return _run_minover(examples, steps, vectorized=vectorized)
+
+
+def train_minover_with_stopping(
+    examples,
+    max_steps,
+    check_interval,
+    tolerance=1e-4,
+    patience=3,
+    stop_when_stable=True,
+    *,
+    vectorized=False,
+):
+    return _run_minover(
+        examples,
+        max_steps,
+        check_interval=check_interval,
+        tolerance=tolerance,
+        patience=patience,
+        stop_when_stable=stop_when_stable,
+        vectorized=vectorized,
+    )
+
+
+def _run_minover(
+    examples,
+    max_steps,
+    check_interval=None,
+    tolerance=1e-4,
+    patience=3,
+    stop_when_stable=True,
+    vectorized=False,
+):
+    if max_steps < 1:
         raise ValueError("Training steps must be positive")
+
     examples, dimensions = _validate_examples(examples)
+    pattern_count = len(examples)
+    if check_interval is not None:
+        if check_interval < pattern_count:
+            raise ValueError("Check interval must be at least the pattern count")
+        if tolerance <= 0.0 or not isfinite(tolerance):
+            raise ValueError("Stopping tolerance must be positive and finite")
+        if patience < 1:
+            raise ValueError("Stopping patience must be positive")
+
     signed_inputs = [
         [label * value for value in inputs]
         for inputs, label in examples
     ]
-    weights = [0.0] * dimensions
+    matrix = None
+    if vectorized:
+        import numpy as np
 
-    # The norm is common to all examples for this w, so these signed
-    # dot products have the same minimum as the normalized stabilities.
-    # At w=0 they all tie; min() deliberately chooses the first example.
-    for _ in range(steps):
-        selected = min(
-            range(len(examples)),
-            key=lambda index: sum(
-                weight * value for weight, value in zip(weights, signed_inputs[index])
-            ),
-        )
+        matrix = np.asarray(signed_inputs, dtype=float)
+    weights = [0.0] * dimensions
+    strengths = [0] * pattern_count
+    history = []
+    previous_direction = None
+    previous_stabilities = None
+    stable_windows = 0
+
+    # The norm is common to all examples, so signed dot products select the
+    # same minimum as normalized stabilities. Ties choose the first example.
+    for step in range(1, max_steps + 1):
+        if matrix is None:
+            selected = min(
+                range(pattern_count),
+                key=lambda index: sum(
+                    weight * value for weight, value in zip(weights, signed_inputs[index])
+                ),
+            )
+        else:
+            selected = int((matrix @ weights).argmin())
         for feature in range(dimensions):
             weights[feature] += signed_inputs[selected][feature] / dimensions
+        strengths[selected] += 1
 
-    return weights
+        if check_interval is None or step % check_interval != 0:
+            continue
+
+        weight_norm = sqrt(sum(value * value for value in weights))
+        if weight_norm == 0.0:
+            direction = None
+            stabilities = None
+        else:
+            direction = [value / weight_norm for value in weights]
+            stabilities = [
+                sum(weight * value for weight, value in zip(weights, inputs)) / weight_norm
+                for inputs in signed_inputs
+            ]
+
+        direction_change = None
+        stability_change = None
+        if (
+            direction is not None
+            and stabilities is not None
+            and previous_direction is not None
+            and previous_stabilities is not None
+        ):
+            cosine = sum(a * b for a, b in zip(direction, previous_direction))
+            cosine = max(-1.0, min(1.0, cosine))
+            direction_change = 1.0 - cosine
+            stability_change = sqrt(
+                sum((current - previous) ** 2
+                    for current, previous in zip(stabilities, previous_stabilities))
+                / pattern_count
+            )
+            if direction_change <= tolerance and stability_change <= tolerance:
+                stable_windows += 1
+            else:
+                stable_windows = 0
+        else:
+            stable_windows = 0
+
+        history.append({
+            "steps": step,
+            "minimum_stability": min(stabilities) if stabilities is not None else None,
+            "direction_change": direction_change,
+            "stability_change": stability_change,
+        })
+        previous_direction = direction
+        previous_stabilities = stabilities
+
+        if stop_when_stable and stable_windows >= patience:
+            return MinoverRun(weights, strengths, step, True, history)
+
+    return MinoverRun(weights, strengths, max_steps, stable_windows >= patience, history)
 
 
 def minimum_stability(examples, weights):
+    return min(individual_stabilities(examples, weights))
+
+
+def individual_stabilities(examples, weights):
     examples, dimensions = _validate_examples(examples)
     _validate_vector(weights, dimensions)
     weight_norm = sqrt(sum(value * value for value in weights))
     if weight_norm == 0.0:
         raise ValueError("Minimum stability is undefined for zero weights")
 
-    return min(
+    return [
         label * sum(weight * value for weight, value in zip(weights, inputs)) / weight_norm
         for inputs, label in examples
-    )
+    ]
 
 
 def generalization_error(weights, teacher):
