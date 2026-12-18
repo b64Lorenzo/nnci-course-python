@@ -1,6 +1,6 @@
 # NNCI Course — Python
 
-A minimal Python version of Assignment I: the Rosenblatt perceptron, capacity/strength studies, and plots.
+A minimal Python implementation of Assignment I (the Rosenblatt perceptron) and Assignment II (Minover learning).
 
 ## Run
 
@@ -35,8 +35,18 @@ This runs both cases with independent datasets (`seed` for homogeneous, `seed+1`
 
 For this mode, omitted `--patterns` defaults to `2N`; the epoch default remains `N * nD`. Do not combine it with `--clamped`, other study modes or P-sweep options. These are training successes within the chosen epoch limit, not a proof of nonseparability when training fails. Fisher's fixed-margin two-sided definition follows the [SciPy reference](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.fisher_exact.html).
 
+## Assignment II: Minover
+
+```sh
+python -m A2assignment.main --help
+python -m A2assignment.main --dimensions 20 --datasets 10 --nmax 100 --seed 2026
+```
+
+The A2 program averages the teacher/student-angle generalization error over the required alpha grid. See [`A2assignment/README.md`](A2assignment/README.md) for the method, reproducibility settings, and output details.
+
 ## Files
 
+- `A2assignment/` — Assignment II Minover code and learning-curve run.
 - `A1assignment/main.py` — Assignment I parser and entry point.
 - `A1assignment/runs.py` — single run, studies, and CSV output.
 - `A1assignment/perceptron_rosenblatt.py` — data generation and Rosenblatt training.
